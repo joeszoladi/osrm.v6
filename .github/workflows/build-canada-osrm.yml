@@ -22,7 +22,7 @@ jobs:
     timeout-minutes: 720
 
     steps:
-      - name: Show disk before cleanup
+      - name: Show disk and memory before cleanup
         run: |
           df -h
           free -h
@@ -36,9 +36,17 @@ jobs:
           haskell: true
           large-packages: true
           docker-images: true
-          swap-storage: true
+          swap-storage: false
 
-      - name: Show disk after cleanup
+      - name: Create swap
+        run: |
+          sudo fallocate -l 12G /swapfile
+          sudo chmod 600 /swapfile
+          sudo mkswap /swapfile
+          sudo swapon /swapfile
+          free -h
+
+      - name: Show disk and memory after cleanup
         run: |
           df -h
           free -h
@@ -59,11 +67,15 @@ jobs:
         run: |
           docker pull ghcr.io/project-osrm/osrm-backend:${{ github.event.inputs.osrm_version }}
 
+      - name: Check OSRM version
+        run: |
+          docker run --rm ghcr.io/project-osrm/osrm-backend:${{ github.event.inputs.osrm_version }} osrm-routed --version
+
       - name: Extract OSRM map
         run: |
           cd work
           docker run --rm -t -v "$PWD:/data" ghcr.io/project-osrm/osrm-backend:${{ github.event.inputs.osrm_version }} \
-            osrm-extract -p /opt/car.lua /data/${{ github.event.inputs.map_name }}.osm.pbf
+            osrm-extract --threads 1 -p /opt/car.lua /data/${{ github.event.inputs.map_name }}.osm.pbf
 
       - name: Partition OSRM map
         run: |
@@ -77,7 +89,7 @@ jobs:
           docker run --rm -t -v "$PWD:/data" ghcr.io/project-osrm/osrm-backend:${{ github.event.inputs.osrm_version }} \
             osrm-customize /data/${{ github.event.inputs.map_name }}.osrm
 
-      - name: Remove downloaded PBF to save artifact space
+      - name: Remove downloaded PBF to save space
         run: |
           cd work
           rm -f "${{ github.event.inputs.map_name }}.osm.pbf"
@@ -86,7 +98,7 @@ jobs:
       - name: Compress OSRM files
         run: |
           cd work
-          tar --use-compress-program="zstd -T0 -19" \
+          tar --use-compress-program="zstd -T0 -10" \
             -cf "../${{ github.event.inputs.map_name }}-osrm-${{ github.event.inputs.osrm_version }}.tar.zst" \
             ${{ github.event.inputs.map_name }}.osrm*
           cd ..
