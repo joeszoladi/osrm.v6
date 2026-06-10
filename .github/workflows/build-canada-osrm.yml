@@ -150,6 +150,16 @@ jobs:
           echo "Disk after customize:"
           df -h
 
+      - name: Fix OSRM file permissions
+        run: |
+          echo "Fixing ownership and permissions on OSRM files..."
+
+          sudo chown -R "$(id -u):$(id -g)" work
+          chmod -R u+rwX work
+
+          echo "Files after permission fix:"
+          ls -lh work
+
       - name: Remove downloaded PBF to save space
         run: |
           cd work
