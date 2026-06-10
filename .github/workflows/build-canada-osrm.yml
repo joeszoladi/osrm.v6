@@ -18,14 +18,21 @@ on:
 
 jobs:
   build-canada-osrm:
+    name: build-canada-osrm
     runs-on: ubuntu-latest
     timeout-minutes: 720
 
     steps:
       - name: Show disk and memory before cleanup
         run: |
+          echo "Disk before cleanup:"
           df -h
+          echo ""
+          echo "Memory before cleanup:"
           free -h
+          echo ""
+          echo "Swap before cleanup:"
+          swapon --show || true
 
       - name: Free disk space
         uses: jlumbroso/free-disk-space@main
@@ -38,18 +45,34 @@ jobs:
           docker-images: true
           swap-storage: false
 
-      - name: Create swap
+      - name: Create extra swap
         run: |
-          sudo fallocate -l 12G /swapfile
-          sudo chmod 600 /swapfile
-          sudo mkswap /swapfile
-          sudo swapon /swapfile
+          echo "Existing swap:"
+          swapon --show || true
+          free -h
+
+          sudo swapoff /swapfile-osrm 2>/dev/null || true
+          sudo rm -f /swapfile-osrm
+
+          sudo fallocate -l 12G /swapfile-osrm
+          sudo chmod 600 /swapfile-osrm
+          sudo mkswap /swapfile-osrm
+          sudo swapon /swapfile-osrm
+
+          echo "Swap after adding extra swap:"
+          swapon --show
           free -h
 
       - name: Show disk and memory after cleanup
         run: |
+          echo "Disk after cleanup:"
           df -h
+          echo ""
+          echo "Memory after cleanup:"
           free -h
+          echo ""
+          echo "Swap after cleanup:"
+          swapon --show || true
 
       - name: Install tools
         run: |
@@ -60,8 +83,17 @@ jobs:
         run: |
           mkdir -p work
           cd work
+
+          echo "Downloading:"
+          echo "${{ github.event.inputs.pbf_url }}"
+
           wget -O "${{ github.event.inputs.map_name }}.osm.pbf" "${{ github.event.inputs.pbf_url }}"
+
+          echo "Downloaded files:"
           ls -lh
+
+          echo "Disk after download:"
+          df -h
 
       - name: Pull OSRM image
         run: |
@@ -74,42 +106,88 @@ jobs:
       - name: Extract OSRM map
         run: |
           cd work
-          docker run --rm -t -v "$PWD:/data" ghcr.io/project-osrm/osrm-backend:${{ github.event.inputs.osrm_version }} \
+
+          echo "Starting OSRM extract with 1 thread to reduce memory usage."
+
+          docker run --rm -t \
+            -v "$PWD:/data" \
+            ghcr.io/project-osrm/osrm-backend:${{ github.event.inputs.osrm_version }} \
             osrm-extract --threads 1 -p /opt/car.lua /data/${{ github.event.inputs.map_name }}.osm.pbf
+
+          echo "Files after extract:"
+          ls -lh
+
+          echo "Disk after extract:"
+          df -h
 
       - name: Partition OSRM map
         run: |
           cd work
-          docker run --rm -t -v "$PWD:/data" ghcr.io/project-osrm/osrm-backend:${{ github.event.inputs.osrm_version }} \
+
+          docker run --rm -t \
+            -v "$PWD:/data" \
+            ghcr.io/project-osrm/osrm-backend:${{ github.event.inputs.osrm_version }} \
             osrm-partition /data/${{ github.event.inputs.map_name }}.osrm
+
+          echo "Files after partition:"
+          ls -lh
+
+          echo "Disk after partition:"
+          df -h
 
       - name: Customize OSRM map
         run: |
           cd work
-          docker run --rm -t -v "$PWD:/data" ghcr.io/project-osrm/osrm-backend:${{ github.event.inputs.osrm_version }} \
+
+          docker run --rm -t \
+            -v "$PWD:/data" \
+            ghcr.io/project-osrm/osrm-backend:${{ github.event.inputs.osrm_version }} \
             osrm-customize /data/${{ github.event.inputs.map_name }}.osrm
+
+          echo "Files after customize:"
+          ls -lh
+
+          echo "Disk after customize:"
+          df -h
 
       - name: Remove downloaded PBF to save space
         run: |
           cd work
+
           rm -f "${{ github.event.inputs.map_name }}.osm.pbf"
+
+          echo "Files after removing PBF:"
           ls -lh
+
+          echo "Disk after removing PBF:"
+          df -h
 
       - name: Compress OSRM files
         run: |
           cd work
+
           tar --use-compress-program="zstd -T0 -10" \
             -cf "../${{ github.event.inputs.map_name }}-osrm-${{ github.event.inputs.osrm_version }}.tar.zst" \
             ${{ github.event.inputs.map_name }}.osrm*
+
           cd ..
-          ls -lh
+
+          echo "Compressed archive:"
+          ls -lh *.tar.zst
+
+          echo "Disk after compression:"
+          df -h
 
       - name: Split archive into upload-safe parts
         run: |
-          split -b 1900M "${{ github.event.inputs.map_name }}-osrm-${{ github.event.inputs.osrm_version }}.tar.zst" \
+          split -b 1900M \
+            "${{ github.event.inputs.map_name }}-osrm-${{ github.event.inputs.osrm_version }}.tar.zst" \
             "${{ github.event.inputs.map_name }}-osrm-${{ github.event.inputs.osrm_version }}.tar.zst.part-"
+
           sha256sum *.part-* > SHA256SUMS.txt
-          ls -lh
+
+          echo "Upload parts:"
+          ls -lh *.part-* SHA256SUMS.txt
 
       - name: Upload OSRM artifact
         uses: actions/upload-artifact@v4
