@@ -1,0 +1,109 @@
+name: Build Canada OSRM Map
+
+on:
+  workflow_dispatch:
+    inputs:
+      osrm_version:
+        description: "OSRM backend version"
+        required: true
+        default: "v6.0.0"
+      pbf_url:
+        description: "Canada PBF URL"
+        required: true
+        default: "https://download.geofabrik.de/north-america/canada-latest.osm.pbf"
+      map_name:
+        description: "Map base name"
+        required: true
+        default: "canada-latest"
+
+jobs:
+  build-canada-osrm:
+    runs-on: ubuntu-latest
+    timeout-minutes: 720
+
+    steps:
+      - name: Show disk before cleanup
+        run: |
+          df -h
+          free -h
+
+      - name: Free disk space
+        uses: jlumbroso/free-disk-space@main
+        with:
+          tool-cache: true
+          android: true
+          dotnet: true
+          haskell: true
+          large-packages: true
+          docker-images: true
+          swap-storage: true
+
+      - name: Show disk after cleanup
+        run: |
+          df -h
+          free -h
+
+      - name: Install tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y wget zstd tar coreutils
+
+      - name: Download Canada PBF
+        run: |
+          mkdir -p work
+          cd work
+          wget -O "${{ github.event.inputs.map_name }}.osm.pbf" "${{ github.event.inputs.pbf_url }}"
+          ls -lh
+
+      - name: Pull OSRM image
+        run: |
+          docker pull ghcr.io/project-osrm/osrm-backend:${{ github.event.inputs.osrm_version }}
+
+      - name: Extract OSRM map
+        run: |
+          cd work
+          docker run --rm -t -v "$PWD:/data" ghcr.io/project-osrm/osrm-backend:${{ github.event.inputs.osrm_version }} \
+            osrm-extract -p /opt/car.lua /data/${{ github.event.inputs.map_name }}.osm.pbf
+
+      - name: Partition OSRM map
+        run: |
+          cd work
+          docker run --rm -t -v "$PWD:/data" ghcr.io/project-osrm/osrm-backend:${{ github.event.inputs.osrm_version }} \
+            osrm-partition /data/${{ github.event.inputs.map_name }}.osrm
+
+      - name: Customize OSRM map
+        run: |
+          cd work
+          docker run --rm -t -v "$PWD:/data" ghcr.io/project-osrm/osrm-backend:${{ github.event.inputs.osrm_version }} \
+            osrm-customize /data/${{ github.event.inputs.map_name }}.osrm
+
+      - name: Remove downloaded PBF to save artifact space
+        run: |
+          cd work
+          rm -f "${{ github.event.inputs.map_name }}.osm.pbf"
+          ls -lh
+
+      - name: Compress OSRM files
+        run: |
+          cd work
+          tar --use-compress-program="zstd -T0 -19" \
+            -cf "../${{ github.event.inputs.map_name }}-osrm-${{ github.event.inputs.osrm_version }}.tar.zst" \
+            ${{ github.event.inputs.map_name }}.osrm*
+          cd ..
+          ls -lh
+
+      - name: Split archive into upload-safe parts
+        run: |
+          split -b 1900M "${{ github.event.inputs.map_name }}-osrm-${{ github.event.inputs.osrm_version }}.tar.zst" \
+            "${{ github.event.inputs.map_name }}-osrm-${{ github.event.inputs.osrm_version }}.tar.zst.part-"
+          sha256sum *.part-* > SHA256SUMS.txt
+          ls -lh
+
+      - name: Upload OSRM artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: canada-osrm-${{ github.event.inputs.osrm_version }}
+          path: |
+            *.part-*
+            SHA256SUMS.txt
+          retention-days: 7
